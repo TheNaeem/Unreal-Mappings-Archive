@@ -1,0 +1,50 @@
+name: Merge mapping pull requests
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: merge-mappings-${{ github.event.pull_request.number }}
+
+jobs:
+  merge:
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check changed paths and merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          pr_endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"
+          pr=$(gh api "$pr_endpoint")
+          if ! jq -e '.state == "open" and .base.ref == "main" and .draft == false' <<< "$pr" > /dev/null; then
+            echo 'Skipping PR because it is closed, a draft, or targets another branch.'
+            exit 0
+          fi
+          base_sha=$(jq -er '.base.sha' <<< "$pr")
+          head_sha=$(jq -er '.head.sha' <<< "$pr")
+
+          # Compare fixed commits. GitHub returns at most 300 changed paths here.
+          comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base_sha...$head_sha?per_page=1")
+          if ! jq -e '.files | type == "array" and length > 0 and length < 300 and all(.[];
+            (.status == "added" or .status == "modified") and
+            (.filename | contains("/") and endswith(".usmap")))' <<< "$comparison" > /dev/null; then
+            echo 'Leaving PR open. Every change must add or update a .usmap file inside a folder, and the full diff must be available.'
+            exit 0
+          fi
+
+          current_pr=$(gh api "$pr_endpoint")
+          if ! jq -e --arg head "$head_sha" '.state == "open" and .draft == false and .base.ref == "main" and .head.sha == $head' <<< "$current_pr" > /dev/null; then
+            echo 'Skipping PR because it changed during validation.'
+            exit 0
+          fi
+          gh api --method PUT "$pr_endpoint/merge" --raw-field "sha=$head_sha" --raw-field merge_method=merge --jq .message
