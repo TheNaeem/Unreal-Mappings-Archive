@@ -35,10 +35,16 @@ jobs:
 
           # Compare fixed commits. GitHub returns at most 300 changed paths here.
           comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base_sha...$head_sha?per_page=1")
-          if ! jq -e '.files | type == "array" and length > 0 and length < 300 and all(.[];
-            (.status == "added" or .status == "modified") and
-            (.filename | contains("/") and endswith(".usmap")))' <<< "$comparison" > /dev/null; then
-            echo 'Leaving PR open. Every change must add or update a .usmap file inside a folder, and the full diff must be available.'
+          if ! jq -e '
+            def mapping_path: type == "string" and contains("/") and endswith(".usmap");
+            .files | type == "array" and length > 0 and length < 300 and all(.[];
+              (.filename | mapping_path) and
+              (if .status == "renamed" then (.previous_filename | mapping_path)
+               else .status == "added" or .status == "modified" end))
+          ' <<< "$comparison" > /dev/null; then
+            message='Auto-merge skipped. The full diff must be available, and each change must add, update, or rename a .usmap inside a folder. Both paths of a rename must qualify.'
+            echo "$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
