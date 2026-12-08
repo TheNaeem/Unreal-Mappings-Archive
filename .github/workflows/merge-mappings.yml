@@ -53,4 +53,4 @@ jobs:
             echo 'Skipping PR because it changed during validation.'
             exit 0
           fi
-          gh api --method PUT "$pr_endpoint/merge" --raw-field "sha=$head_sha" --raw-field merge_method=merge --jq .message
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --merge --match-head-commit "$head_sha"
