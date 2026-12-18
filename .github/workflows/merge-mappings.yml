@@ -1,0 +1,56 @@
+name: Merge mapping pull requests
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: merge-mappings-${{ github.event.pull_request.number }}
+
+jobs:
+  merge:
+    if: github.event.action != 'edited' || github.event.changes.base.ref.from != null
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check changed paths and merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          pr_endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"
+          pr=$(gh api "$pr_endpoint")
+          if ! jq -e '.state == "open" and .base.ref == "main" and .draft == false' <<< "$pr" > /dev/null; then
+            echo 'Skipping PR because it is closed, a draft, or targets another branch.'
+            exit 0
+          fi
+          base_sha=$(jq -er '.base.sha' <<< "$pr")
+          head_sha=$(jq -er '.head.sha' <<< "$pr")
+
+          # Compare fixed commits. GitHub returns at most 300 changed paths here.
+          comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base_sha...$head_sha?per_page=1")
+          if ! jq -e '
+            def mapping_path: type == "string" and contains("/") and endswith(".usmap");
+            .files | type == "array" and length > 0 and length < 300 and all(.[];
+              (.filename | mapping_path) and
+              (if .status == "renamed" then (.previous_filename | mapping_path)
+               else .status == "added" or .status == "modified" end))
+          ' <<< "$comparison" > /dev/null; then
+            message='Auto-merge skipped. The full diff must be available, and each change must add, update, or rename a .usmap inside a folder. Both paths of a rename must qualify.'
+            echo "$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          current_pr=$(gh api "$pr_endpoint")
+          if ! jq -e --arg head "$head_sha" '.state == "open" and .draft == false and .base.ref == "main" and .head.sha == $head' <<< "$current_pr" > /dev/null; then
+            echo 'Skipping PR because it changed during validation.'
+            exit 0
+          fi
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --merge --match-head-commit "$head_sha"
